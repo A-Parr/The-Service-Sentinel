@@ -19,6 +19,7 @@ log = logging.getLogger("sentinel")
 TOKEN = os.environ.get("DISCORD_TOKEN", "")
 GUILD_ID = int(os.environ.get("GUILD_ID", "0"))
 STAFF_ROLE_ID = int(os.environ.get("STAFF_ROLE_ID", "0"))
+OWNER_USER_ID = int(os.environ.get("OWNER_USER_ID", "0"))
 ALERT_CHANNEL_ID = os.environ.get("ALERT_CHANNEL_ID", "")
 INTERVAL = max(15, int(os.environ.get("CHECK_INTERVAL_SECONDS", "60")))
 TIMEOUT = max(INTERVAL * 2, int(os.environ.get("HEARTBEAT_TIMEOUT_SECONDS", "180")))
@@ -168,14 +169,24 @@ bot = Sentinel(command_prefix=commands.when_mentioned, intents=intents, allowed_
 class StaffGroup(app_commands.Group):
     async def interaction_check(self, interaction):
         member = interaction.user
-        allowed = (interaction.guild_id == GUILD_ID and isinstance(member, discord.Member)
-                   and (member.guild_permissions.administrator or
-                        (STAFF_ROLE_ID != 0 and any(r.id == STAFF_ROLE_ID for r in member.roles))))
+        if interaction.guild_id != GUILD_ID:
+            await interaction.response.send_message("This command is restricted to the configured server.", ephemeral=True)
+            return False
+        is_member = isinstance(member, discord.Member)
+        is_owner = interaction.guild is not None and interaction.guild.owner_id == member.id
+        is_admin = interaction.permissions.administrator or (is_member and member.guild_permissions.administrator)
+        has_staff_role = is_member and STAFF_ROLE_ID != 0 and any(r.id == STAFF_ROLE_ID for r in member.roles)
+        is_authorized_user = OWNER_USER_ID != 0 and member.id == OWNER_USER_ID
+        allowed = is_owner or is_admin or has_staff_role or is_authorized_user
         if not allowed:
+            log.info("Sentinel authorization denied: member=%s owner=%s admin=%s staff_role=%s authorized_user=%s",
+                     is_member, is_owner, is_admin, has_staff_role, is_authorized_user)
             await interaction.response.send_message("This command is restricted to authorized staff.", ephemeral=True)
         return bool(allowed)
 
     async def on_error(self, interaction, error):
+        if isinstance(error, app_commands.CheckFailure) and interaction.response.is_done():
+            return
         log.error("Slash command error: %s", type(error).__name__)
         message = "The command couldn't be completed. Check the bot's Railway logs."
         if interaction.response.is_done():
